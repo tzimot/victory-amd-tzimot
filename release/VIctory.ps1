@@ -18,6 +18,54 @@ $Version = if (Test-Path "$Root\version.txt") { (Get-Content "$Root\version.txt"
 function Show-Msg($text, $buttons = 'OK', $icon = 'Information') { [Windows.Forms.MessageBox]::Show($text, 'VIctory', $buttons, $icon) }
 
 # ---------- hardware ----------
+# P-cores and E-cores (Intel 12th gen and newer), read the way the runtime reads them (crates/victory-gpu/src/cores.rs):
+# the system's CPU sets of group 0 and their efficiency class (higher: faster). FastThreads: the threads of the fastest
+# class when a slower class exists, else all of them. Anything that cannot be read: all threads count as fast, as before.
+function Get-CoreKinds($threads) {
+    $kinds = [pscustomobject]@{ FastThreads = $threads; PCores = 0; ECores = 0 }
+    try {
+        if (-not ('VIctoryLauncher.CpuSets' -as [type])) {
+            Add-Type -Namespace VIctoryLauncher -Name CpuSets -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool GetSystemCpuSetInformation(byte[] information, uint length, out uint returned, System.IntPtr process, uint flags);'
+        }
+        $len = [uint32]0
+        [void][VIctoryLauncher.CpuSets]::GetSystemCpuSetInformation($null, 0, [ref]$len, [IntPtr]::Zero, 0)
+        if ($len -lt 32) { return $kinds }
+        $buf = New-Object byte[] ([int]$len)
+        if (-not [VIctoryLauncher.CpuSets]::GetSystemCpuSetInformation($buf, $len, [ref]$len, [IntPtr]::Zero, 0)) { return $kinds }
+        # SYSTEM_CPU_SET_INFORMATION, 32 bytes: Size at 0, Group at 12, CoreIndex at 15, EfficiencyClass at 18.
+        $sets = @(); $at = 0
+        while ($at + 32 -le $len) {
+            $size = [int][BitConverter]::ToUInt32($buf, $at)
+            if ($size -le 0) { break }
+            if ([BitConverter]::ToUInt16($buf, $at + 12) -eq 0) { $sets += [pscustomobject]@{ Core = [int]$buf[$at + 15]; Efficiency = [int]$buf[$at + 18] } }
+            $at += $size
+        }
+        if (-not $sets) { return $kinds }
+        $best = [int]($sets | Measure-Object Efficiency -Maximum).Maximum
+        $fast = @($sets | Where-Object { $_.Efficiency -eq $best })
+        if ($fast.Count -lt $sets.Count) {
+            $kinds.FastThreads = $fast.Count
+            $kinds.PCores = @($fast | ForEach-Object { $_.Core } | Select-Object -Unique).Count
+            $kinds.ECores = @($sets | Where-Object { $_.Efficiency -ne $best } | ForEach-Object { $_.Core } | Select-Object -Unique).Count
+        }
+    } catch { }
+    $kinds
+}
+
+# Memory sticks and their speed (shown and logged; no setting depends on them). One removable stick (DIMM or SO-DIMM)
+# is one memory channel: half the bandwidth of two. Soldered memory (FormFactor not 8 or 12) is not judged.
+function Get-RamSticks {
+    $ram = [pscustomobject]@{ Sticks = 0; MTs = 0; Single = $false }
+    try {
+        $mods = @(Get-CimInstance Win32_PhysicalMemory | Where-Object { [uint64]$_.Capacity -gt 0 })
+        $ram.Sticks = $mods.Count
+        $speeds = @($mods | ForEach-Object { if ($_.ConfiguredClockSpeed) { [int]$_.ConfiguredClockSpeed } elseif ($_.Speed) { [int]$_.Speed } })
+        if ($speeds) { $ram.MTs = [int]($speeds | Measure-Object -Minimum).Minimum }
+        $ram.Single = ($mods.Count -eq 1) -and ([int]$mods[0].FormFactor -in 8, 12)
+    } catch { }
+    $ram
+}
+
 function Get-Hardware {
     $gpus = Get-CimInstance Win32_VideoController | Where-Object { $_.Name -match 'AMD|Radeon' -and $_.Name -notmatch 'Graphics$' }
     if (-not $gpus) { $gpus = Get-CimInstance Win32_VideoController }
@@ -38,11 +86,27 @@ function Get-Hardware {
         'RX\s*9\d{3}' { 'RDNA4' } 'RX\s*7\d{3}' { 'RDNA3' } 'RX\s*6\d{3}' { 'RDNA2' } default { 'Unknown' }
     }
     if ($gen -eq 'Unknown') { $warn += 'GPU not recognized (needs AMD RX 6000 or newer)' }
+    $threads = [Environment]::ProcessorCount
+    $cores = Get-CoreKinds $threads
+    $coreText = ''
+    if ($cores.PCores) { $coreText = " ($($cores.PCores)P+$($cores.ECores)E)" }
+    $ramGB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+    $ram = Get-RamSticks
+    $ramText = "$ramGB GB RAM"
+    if ($ram.Sticks) {
+        $detail = if ($ram.Sticks -eq 1) { '1 stick' } else { "$($ram.Sticks) sticks" }
+        if ($ram.MTs) { $detail += ", $($ram.MTs) MT/s" }
+        $ramText += " ($detail)"
+    }
+    if ($ram.Single) { $warn += 'single-channel RAM (1 stick): half the memory bandwidth' }
     [pscustomobject]@{
         Gpu = $name; Gen = $gen
         VramGB = [math]::Round($vram / 1GB)
-        RamGB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
-        Threads = [Environment]::ProcessorCount
+        RamGB = $ramGB
+        RamText = $ramText
+        Threads = $threads
+        FastThreads = $cores.FastThreads
+        CoreText = $coreText
         Cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim()
         Warning = $warn -join '; '
     }
@@ -340,7 +404,7 @@ function Start-Game($s, $hw) {
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $env:VICTORY_LOG_FILE = "$Root\logs\run-$stamp.log"
     $env:VICTORY_FRAME_TIMES_FILE = "$Root\logs\frames-$stamp.csv"
-    @("$($hw.Cpu) | $($hw.Threads) threads | $($hw.RamGB) GB RAM | $($hw.Gpu) $($hw.Gen) $($hw.VramGB) GB", $tier.Summary, "console=$($tier.Console)") +
+    @("$($hw.Cpu)$($hw.CoreText) | $($hw.Threads) threads, $($hw.FastThreads) on fast cores | $($hw.RamText) | $($hw.Gpu) $($hw.Gen) $($hw.VramGB) GB", $tier.Summary, "console=$($tier.Console)") +
         (Get-ChildItem env: | Where-Object Name -match '^(VICTORY|MIMALLOC)_' | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) |
         Set-Content "$Root\logs\settings-$stamp.txt"
     Start-Process -FilePath $Exe -WorkingDirectory $Root -ArgumentList @('run', '--console', $tier.Console, "`"$(Join-Path $s.GameDir $GameExeName)`"", '--execute')
@@ -444,12 +508,13 @@ $Panel = [Drawing.Color]::FromArgb(38, 38, 42); $Text = [Drawing.Color]::FromArg
 $f = New-Object Windows.Forms.Form -Property @{ Text = "VIctory $Version".Trim(); Size = '520,620'; StartPosition = 'CenterScreen'; FormBorderStyle = 'FixedSingle'; MaximizeBox = $false; BackColor = $Dark; ForeColor = $Text; Font = New-Object Drawing.Font('Segoe UI', 10) }
 $title = New-Object Windows.Forms.Label -Property @{ Text = 'VIctory'; Font = New-Object Drawing.Font('Segoe UI Semibold', 22); ForeColor = $Red; Location = '20,12'; AutoSize = $true }
 $vramText = if ($hw.VramGB) { "$($hw.VramGB) GB" } else { 'VRAM ?' }
-$hwText = "$($hw.Gpu) ($($hw.Gen), $vramText)`n$($hw.Cpu), $($hw.RamGB) GB RAM"
+$hwText = "$($hw.Gpu) ($($hw.Gen), $vramText)`n$($hw.Cpu -replace '\((R|TM)\)', '')$($hw.CoreText), $($hw.RamText)"
 if ($hw.Warning) { $hwText += "`nWarning: $($hw.Warning)" }
-$hwl = New-Object Windows.Forms.Label -Property @{ Text = $hwText; ForeColor = $Muted; Location = '22,58'; Size = $(if ($hw.Warning) { '470,52' } else { '470,40' }) }
+# Tall enough for one wrapped line (long CPU names) besides the warning line.
+$hwl = New-Object Windows.Forms.Label -Property @{ Text = $hwText; ForeColor = $Muted; Location = '22,58'; Size = $(if ($hw.Warning) { '470,72' } else { '470,54' }) }
 $f.Controls.AddRange(@($title, $hwl))
 
-$y = 110
+$y = if ($hw.Warning) { 134 } else { 116 }
 $boxes = @{}
 # Hover help (also shown when hovering the row's name).
 $tips = New-Object Windows.Forms.ToolTip -Property @{ AutoPopDelay = 30000; InitialDelay = 300; ReshowDelay = 100 }
