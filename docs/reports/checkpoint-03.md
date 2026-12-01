@@ -32,7 +32,7 @@
 
 ## 4. A/B plan (to fill in)
 
-Frame generation **off** (`VICTORY_FIDELITYFX_FRAMEGEN=0`), same save, same spot, 2 to 3 minutes, each run twice. Compare `present pacing:` lines (average fps, 1% low) in `logs\run-*.log`.
+Frame generation **off** (`VICTORY_FIDELITYFX_FRAMEGEN=0`), same save, same spot, 3 minutes, then quit; each run twice. `release/Compare Runs.cmd` (`Compare-Runs.ps1`) tabulates the last sessions' world frames from `logs\frames-*.csv` (at least 200 draws, last 180 s) with the runtime's own median and 1% low formulas, and the switches that differed. Without it, compare `present pacing:` lines in `logs\run-*.log`.
 
 | Run | Advanced switches | Native FPS (avg / 1% low) | Verdict |
 |---|---|---|---|

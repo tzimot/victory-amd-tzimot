@@ -16,6 +16,7 @@ Only the launcher script, [`release/VIctory.ps1`](release/VIctory.ps1). The emul
 | The landing helpers (`VICTORY_LAND_THREADS`) are sized by the P-core threads: **3** on an i5-14400F instead of 4 | The emulator keeps these helpers on the P-cores (`VICTORY_FAST_CORES`, on by default), so on this CPU they compete for 12 threads, the same as on a 6-core / 12-thread CPU. That is the class of the project's reference PC (Ryzen 5 5600 + RX 9060 XT 16 GB + 16 GB RAM), where every profile uses 3. CPUs with one kind of core get exactly what they got before. |
 | The launcher window shows `(6P+4E)`, the number of RAM sticks and their speed, and warns about single-channel RAM | So you can see at a glance what the launcher detected, and that one stick runs at half the memory bandwidth of two. |
 | `logs\settings-*.txt` records the P/E cores, the threads on fast cores and the RAM sticks | For comparing runs and for bug reports. |
+| New tool: **`Compare Runs.cmd`** ([`release/Compare-Runs.ps1`](release/Compare-Runs.ps1)) | Turns your last few sessions' frame logs into one table (average, median and 1% low fps of real gameplay frames, plus the switches that differed), so you can find the best settings for *your* PC. See [Compare settings yourself](#compare-settings-yourself). |
 
 What was deliberately **not** changed, and why:
 
@@ -71,7 +72,8 @@ This fork does not publish its own downloads: the repository holds source code o
    3. Make sure it is named exactly `VIctory.ps1`, not `VIctory.ps1.txt`. To see extensions, open File Explorer → **View** → tick **File name extensions**.
 
    If you would rather keep the zip's own launcher (for example because the parent project has released a newer one), that works too. Type `VICTORY_LAND_THREADS=3` into **Advanced switches** in step 4 to get this fork's CPU setting. The hardware display is the only other difference.
-5. The folder should now contain `VIctory Launcher.cmd`, `VIctory.ps1` and `victory.exe`, plus the folders the zip brought. If `victory.exe` is missing, your antivirus removed it: restore it from quarantine, or extract the zip again.
+5. Optional, for [comparing settings](#compare-settings-yourself): download [`release/Compare-Runs.ps1`](release/Compare-Runs.ps1) and [`release/Compare Runs.cmd`](<release/Compare Runs.cmd>) the same way into the same folder.
+6. The folder should now contain `VIctory Launcher.cmd`, `VIctory.ps1` and `victory.exe`, plus the folders the zip brought. If `victory.exe` is missing, your antivirus removed it: restore it from quarantine, or extract the zip again.
 
 ### Step 4: First start
 
@@ -124,9 +126,12 @@ After one game session, click **Logs** in the launcher.
 Nothing in this fork was benchmarked on an i5-14400F, so here is how to test it on yours. Every switch goes into the launcher's **Advanced switches** box (several are separated by `;`). Empty the box to go back.
 
 1. Set **Frame generation** to **Off**, so every number below counts real frames only.
-2. Load the same save, go to the same spot at the same time of day, and do the same thing (walk or drive the same route) for 2 to 3 minutes.
-3. Run once with the box empty and once with the switches you are testing. Repeat each run once.
-4. Compare the `present pacing:` lines in the two `run-*.log` files (average fps and 1% low), or the `dt_ms` column of `frames-*.csv` (milliseconds per real frame; lower is better).
+2. Load the same save, go to the same spot at the same time of day, and do the same thing (walk or drive the same route) for 3 minutes. Then **quit right away** (Alt+F4): the tool measures the last 3 minutes of gameplay in each session.
+3. Play one session with the box empty and one with the switches you are testing. Repeat both, so you have 4 sessions.
+4. Double-click **`Compare Runs.cmd`**. It shows one row per session (the last 4 by default) with average, median and 1% low fps, the number of frames over 100 ms, and which switches differed from the first session listed. Menus, loading screens and videos are left out. Use `Compare Runs.cmd -Runs 6` to include more sessions, or `-LastSeconds 120` for a shorter route.
+5. Keep a setting only if its sessions beat the baseline's by more than the baseline's two sessions differ from each other. Smaller differences are noise.
+
+Without the tool, compare the `present pacing:` lines of the `run-*.log` files instead (the same numbers, every 5 seconds).
 
 Worth trying on this PC:
 
