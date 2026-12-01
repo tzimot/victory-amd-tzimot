@@ -204,6 +204,12 @@ function Get-Tier($hw, $s, [bool]$NoMod = $false) {
     elseif ($t -ge 12) { $e.VICTORY_THIN_THREADS = 6 }
     if ($t -lt 12) { $e.VICTORY_THIN_THREADS = 4; $e.VICTORY_LAND_THREADS = 2; $e.VICTORY_JOIN_PARTS = 12 }
     if ($t -le 12) { $e.VICTORY_HELPER_PRIORITY = 0; $e.VICTORY_SUBMIT_FRAMES = 1 }
+    # Hybrid CPUs (P-cores and E-cores): the landing helpers are kept on the fast cores (cores.rs, VICTORY_FAST_CORES),
+    # so they are counted by those cores' threads, with the same steps as above. An i5-14400F (6P+4E: 16 threads, 12 of
+    # them fast) keeps 3, as 6-core / 12-thread CPUs do, instead of 4. List translators and pipeline workers may run
+    # on the E-cores and keep counting every thread. CPUs with one kind of core: FastThreads = Threads, nothing changes.
+    $ft = $hw.FastThreads
+    if ($ft -gt 0 -and $ft -lt $t) { $e.VICTORY_LAND_THREADS = if ($ft -ge 16) { 4 } elseif ($ft -ge 12) { 3 } else { 2 } }
 
     # Console profile: Series X (less flicker, fuller LODs) needs 32 GB RAM and a 16 GB card;
     # Series S makes the title itself use less memory (16 GB RAM PCs).
